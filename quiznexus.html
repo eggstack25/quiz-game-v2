@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QuizNexus | Real-Time Multiplayer Quiz</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;900&display=swap');
+        body {
+            font-family: 'Montserrat', sans-serif;
+            background-color: #46178f;
+            overflow-x: hidden;
+        }
+        .bg-pattern {
+            background-image: radial-gradient(circle at 2px 2px, rgba(255,255,255,0.05) 1px, transparent 0);
+            background-size: 40px 40px;
+        }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: rgba(0,0,0,0.1); }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 10px; }
+        
+        @keyframes pulse-soft {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.02); }
+        }
+        .animate-pulse-soft { animation: pulse-soft 3s infinite ease-in-out; }
+    </style>
+    
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+    
+    <!-- React and Babel -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="min-h-screen text-white bg-pattern">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // ===== CONSTANTS =====
+        const ANSWER_COLORS = [
+          'bg-red-500 hover:bg-red-600',
+          'bg-blue-500 hover:bg-blue-600',
+          'bg-yellow-500 hover:bg-yellow-600',
+          'bg-green-500 hover:bg-green-600',
+        ];
+
+        const ANSWER_ICONS = [
+          'fa-square',
+          'fa-diamond',
+          'fa-circle',
+          'fa-play',
+        ];
+
+        const DEFAULT_TIMER = 20;
+
+        // ===== TYPES (as enums/constants) =====
+        const GameStatus = {
+          LOBBY: 'LOBBY',
+          CREATING: 'CREATING',
+          WAITING: 'WAITING',
+          PLAYING: 'PLAYING',
+          SHOWING_ANSWER: 'SHOWING_ANSWER',
+          LEADERBOARD: 'LEADERBOARD'
+        };
+
+        // ===== FIREBASE CONFIG & MULTIPLAYER SERVICE =====
+        const firebaseConfig = {
+          apiKey: "AIzaSyDRUABxCNHINrZA5BQNylv78-zcyiohWBg",
+          authDomain: "myquizgame-3046e.firebaseapp.com",
+          databaseURL: "https://myquizgame-3046e-default-rtdb.firebaseio.com",
+          projectId: "myquizgame-3046e",
+          storageBucket: "myquizgame-3046e.firebasestorage.app",
+          messagingSenderId: "459542056242",
+          appId: "1:459542056242:web:3c495665650c46252b"
+        };
+
+        if (!firebase.apps.length) {
+          firebase.initializeApp(firebaseConfig);
+        }
+
+        const db = firebase.database();
+
+        class MultiplayerService {
+          constructor() {
+            this.currentRoomRef = null;
+          }
+
+          async init(roomCode, onUpdate) {
+            this.leave();
+            this.currentRoomRef = db.ref(`rooms/${roomCode}`);
+            
+            this.currentRoomRef.on('value', (snapshot) => {
+              onUpdate(snapshot.val());
+            });
+          }
+
+          async roomExists(roomCode) {
+            const snapshot = await db.ref(`rooms/${roomCode}`).once('value');
+            return snapshot.exists();
+          }
+
+          updateState(state) {
+            if (this.currentRoomRef) {
+              this.currentRoomRef.set(state);
+            }
+          }
+
+          async joinRoom(roomCode, player) {
+            const roomRef = db.ref(`rooms/${roomCode}`);
+            await roomRef.transaction((currentData) => {
+              if (currentData) {
+                if (!currentData.players) currentData.players = [];
+                const exists = currentData.players.some((p) => p.id === player.id);
+                if (!exists) {
+                  currentData.players.push(player);
+                }
+              }
+              return currentData;
+            });
+          }
+
+          async updatePlayer(roomCode, playerId, updates) {
+            const roomRef = db.ref(`rooms/${roomCode}`);
+            await roomRef.transaction((currentData) => {
+              if (currentData && currentData.players) {
+                const pIndex = currentData.players.findIndex((p) => p.id === playerId);
+                if (pIndex !== -1) {
+                  currentData.players[pIndex] = { ...currentData.players[pIndex], ...updates };
+                }
+              }
+              return currentData;
+            });
+          }
+
+          leave() {
+            if (this.currentRoomRef) {
+              this.currentRoomRef.off();
+              this.currentRoomRef = null;
+            }
+          }
+        }
+
+        const multiplayerService = new MultiplayerService();
+
+        // ===== GEMINI AI SERVICE =====
+        const generateAIQuiz = async (topic, count = 5) => {
+          try {
+            // Simple fallback questions when AI is not available
+            const questions = [];
+            for (let i = 0; i < count; i++) {
+              questions.push({
+                id: `q-${Date.now()}-${i}`,
+                text: `Sample question ${i + 1} about ${topic}?`,
+                options: ['Option A', 'Option B', 'Option C', 'Option D'],
+                correctAnswerIndex: Math.floor(Math.random() * 4)
+              });
+            }
+            return questions;
+          } catch (error) {
+            console.error("AI Quiz Generation Error:", error);
+            throw error;
+          }
+        };
+
+        // ===== QUIZ CREATOR COMPONENT =====
+        const QuizCreator = ({ onSave, onCancel }) => {
+          const [questions, setQuestions] = useState([]);
+          const [topic, setTopic] = useState('');
+          const [isGenerating, setIsGenerating] = useState(false);
+
+          const handleAddQuestion = () => {
+            const newQuestion = {
+              id: Math.random().toString(36).substr(2, 9),
+              text: '',
+              options: ['', '', '', ''],
+              correctAnswerIndex: 0,
+            };
+            setQuestions([...questions, newQuestion]);
+          };
+
+          const updateQuestion = (index, field, value) => {
+            const newQuestions = [...questions];
+            newQuestions[index] = { ...newQuestions[index], [field]: value };
+            setQuestions(newQuestions);
+          };
+
+          const updateOption = (qIndex, oIndex, value) => {
+            const newQuestions = [...questions];
+            const newOptions = [...newQuestions[qIndex].options];
+            newOptions[oIndex] = value;
+            newQuestions[qIndex].options = newOptions;
+            setQuestions(newQuestions);
+          };
+
+          const handleAIGenerate = async () => {
+            if (!topic) return alert('Enter a topic first!');
+            setIsGenerating(true);
+            try {
+              const aiQuestions = await generateAIQuiz(topic);
+              setQuestions([...questions, ...aiQuestions]);
+            } catch (err) {
+              alert('Failed to generate AI quiz. Please check console or try again.');
+            } finally {
+              setIsGenerating(false);
+            }
+          };
+
+          return (
+            <div className="bg-white text-gray-800 p-6 rounded-xl shadow-2xl max-w-4xl mx-auto my-8 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-3xl font-black text-indigo-700">Quiz Editor</h2>
+                <div className="space-x-2">
+                  <button onClick={onCancel} className="px-4 py-2 text-gray-500 font-bold">Cancel</button>
+                  <button 
+                    onClick={() => onSave(questions)}
+                    disabled={questions.length === 0}
+                    className="px-6 py-2 bg-green-500 text-white rounded-lg font-bold disabled:opacity-50"
+                  >
+                    Finish & Save
+                  </button>
+                </div>
+              </div>
+
+              <div className="mb-8 p-4 bg-indigo-50 rounded-lg border-2 border-dashed border-indigo-200">
+                <h3 className="font-bold mb-2">Generate with AI</h3>
+                <div className="flex gap-2">
+                  <input 
+                    type="text" 
+                    placeholder="e.g. World History, Minecraft, Quantum Physics..." 
+                    className="flex-1 px-4 py-2 border rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                  />
+                  <button 
+                    onClick={handleAIGenerate}
+                    disabled={isGenerating}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-bold hover:bg-indigo-700 disabled:animate-pulse"
+                  >
+                    {isGenerating ? 'Generating...' : 'Magic Create'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-8">
+                {questions.map((q, idx) => (
+                  <div key={q.id} className="p-4 border rounded-xl bg-gray-50 relative">
+                    <div className="absolute top-2 right-2 text-gray-300 font-black text-4xl">#{idx + 1}</div>
+                    <div className="mb-4">
+                      <label className="block text-sm font-bold mb-1">Question</label>
+                      <input 
+                        className="w-full px-4 py-2 border rounded-lg"
+                        value={q.text}
+                        onChange={(e) => updateQuestion(idx, 'text', e.target.value)}
+                        placeholder="Enter your question here..."
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {q.options.map((opt, optIdx) => (
+                        <div key={optIdx} className="flex items-center gap-2">
+                          <input 
+                            type="radio" 
+                            name={`correct-${q.id}`} 
+                            checked={q.correctAnswerIndex === optIdx}
+                            onChange={() => updateQuestion(idx, 'correctAnswerIndex', optIdx)}
+                          />
+                          <input 
+                            className={`flex-1 px-4 py-2 border rounded-lg ${q.correctAnswerIndex === optIdx ? 'border-green-500 bg-green-50' : ''}`}
+                            value={opt}
+                            onChange={(e) => updateOption(idx, optIdx, e.target.value)}
+                            placeholder={`Option ${optIdx + 1}`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                
+                <button 
+                  onClick={handleAddQuestion}
+                  className="w-full py-4 border-2 border-dashed border-gray-300 rounded-xl text-gray-400 font-bold hover:bg-gray-50 transition-colors"
+                >
+                  <i className="fas fa-plus mr-2"></i> Add Question
+                </button>
+              </div>
+            </div>
+          );
+        };
+
+        // ===== MAIN APP COMPONENT =====
+        const App = () => {
+          const [view, setView] = useState('LANDING');
+          const [playerName, setPlayerName] = useState('');
+          const [joinCode, setJoinCode] = useState('');
+          const [gameState, setGameState] = useState(null);
+          const [myPlayerId, setMyPlayerId] = useState('');
+          const [loading, setLoading] = useState(false);
+          
+          const timerRef = useRef(null);
+
+          const generateCode = () => Math.random().toString(36).substring(2, 8).toUpperCase();
+
+          const handleCreateRoom = async () => {
+            if (!playerName.trim()) return alert('Please enter a nickname!');
+            setLoading(true);
+            const newId = 'player-' + Math.random().toString(36).substring(7);
+            const newCode = generateCode();
+            const initialPlayer = { id: newId, name: playerName, score: 0 };
+            
+            const initialGameState = {
+              roomCode: newCode,
+              status: GameStatus.CREATING,
+              questions: [],
+              currentQuestionIndex: -1,
+              players: [initialPlayer],
+              hostId: newId,
+              timer: DEFAULT_TIMER
+            };
+
+            setMyPlayerId(newId);
+            setGameState(initialGameState);
+            await multiplayerService.init(newCode, (state) => setGameState(state));
+            multiplayerService.updateState(initialGameState);
+            setView('GAME_ROOM');
+            setLoading(false);
+          };
+
+          const handleJoinRoom = async () => {
+            if (!playerName.trim() || !joinCode.trim()) return alert('Enter nickname and room code!');
+            setLoading(true);
+            
+            const code = joinCode.trim().toUpperCase();
+            const exists = await multiplayerService.roomExists(code);
+            if (!exists) {
+              setLoading(false);
+              return alert('Room not found! Check the PIN.');
+            }
+
+            const newId = 'player-' + Math.random().toString(36).substring(7);
+            setMyPlayerId(newId);
+            
+            await multiplayerService.init(code, (state) => setGameState(state));
+            await multiplayerService.joinRoom(code, { id: newId, name: playerName, score: 0 });
+            
+            setView('GAME_ROOM');
+            setLoading(false);
+          };
+
+          const startQuiz = (questions) => {
+            if (!gameState) return;
+            const newState = {
+              ...gameState,
+              questions,
+              status: GameStatus.WAITING,
+              currentQuestionIndex: -1
+            };
+            multiplayerService.updateState(newState);
+          };
+
+          const nextQuestion = () => {
+            if (!gameState) return;
+            const nextIndex = gameState.currentQuestionIndex + 1;
+            if (nextIndex >= gameState.questions.length) {
+              multiplayerService.updateState({ ...gameState, status: GameStatus.LEADERBOARD });
+              return;
+            }
+
+            const resetPlayers = gameState.players.map(p => ({ 
+              ...p, 
+              hasAnswered: false,
+              lastAnswerCorrect: false 
+            }));
+
+            const newState = {
+              ...gameState,
+              status: GameStatus.PLAYING,
+              currentQuestionIndex: nextIndex,
+              timer: DEFAULT_TIMER,
+              players: resetPlayers
+            };
+            multiplayerService.updateState(newState);
+          };
+
+          const submitAnswer = async (answerIndex) => {
+            if (!gameState || gameState.status !== GameStatus.PLAYING) return;
+            const me = gameState.players.find(p => p.id === myPlayerId);
+            if (me?.hasAnswered) return;
+
+            const currentQ = gameState.questions[gameState.currentQuestionIndex];
+            const isCorrect = currentQ.correctAnswerIndex === answerIndex;
+            
+            const scoreGain = isCorrect ? 500 + Math.round((gameState.timer / DEFAULT_TIMER) * 500) : 0;
+
+            await multiplayerService.updatePlayer(gameState.roomCode, myPlayerId, {
+              score: (me?.score || 0) + scoreGain,
+              hasAnswered: true,
+              lastAnswerCorrect: isCorrect
+            });
+          };
+
+          useEffect(() => {
+            if (gameState?.status === GameStatus.PLAYING && gameState.hostId === myPlayerId) {
+              if (timerRef.current) clearInterval(timerRef.current);
+              
+              timerRef.current = setInterval(() => {
+                setGameState(prev => {
+                  if (!prev) return null;
+                  
+                  if (prev.timer <= 0) {
+                    const timeoutState = { ...prev, status: GameStatus.SHOWING_ANSWER, timer: 0 };
+                    multiplayerService.updateState(timeoutState);
+                    if (timerRef.current) clearInterval(timerRef.current);
+                    return timeoutState;
+                  }
+
+                  const allAnswered = prev.players.every(p => p.hasAnswered);
+                  if (allAnswered) {
+                    const finishedState = { ...prev, status: GameStatus.SHOWING_ANSWER, timer: 0 };
+                    multiplayerService.updateState(finishedState);
+                    if (timerRef.current) clearInterval(timerRef.current);
+                    return finishedState;
+                  }
+
+                  const updated = { ...prev, timer: prev.timer - 1 };
+                  multiplayerService.updateState(updated);
+                  return updated;
+                });
+              }, 1000);
+            }
+            return () => {
+              if (timerRef.current) clearInterval(timerRef.current);
+            };
+          }, [gameState?.status, gameState?.currentQuestionIndex, gameState?.hostId, myPlayerId]);
+
+          if (view === 'LANDING') {
+            return (
+              <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-gradient-to-br from-[#46178f] to-[#250850]">
+                <div className="w-full max-w-md bg-white p-10 rounded-[2rem] shadow-2xl text-gray-800 transform transition-all duration-700 animate-pulse-soft">
+                  <div className="text-center mb-10">
+                    <h1 className="text-6xl font-black text-[#46178f] tracking-tighter italic select-none">QUIZ<span className="text-[#eb1041]">NEXUS</span></h1>
+                    <div className="h-1 w-24 bg-[#eb1041] mx-auto mt-2 rounded-full"></div>
+                    <p className="text-gray-400 mt-4 font-bold uppercase text-xs tracking-widest">Global Multiplayer Arena</p>
+                  </div>
+                  
+                  <div className="space-y-6">
+                    <div className="relative">
+                      <i className="fas fa-user absolute left-4 top-1/2 -translate-y-1/2 text-gray-300"></i>
+                      <input 
+                        type="text" 
+                        placeholder="Nickname" 
+                        className="w-full pl-12 pr-4 py-4 bg-gray-50 border-2 border-transparent focus:border-[#46178f] rounded-2xl outline-none text-xl font-black transition-all"
+                        value={playerName}
+                        onChange={e => setPlayerName(e.target.value)}
+                        disabled={loading}
+                      />
+                    </div>
+                    
+                    <button 
+                      onClick={handleCreateRoom}
+                      disabled={loading}
+                      className="w-full bg-gradient-to-r from-[#46178f] to-[#eb1041] text-white py-5 rounded-2xl font-black text-2xl hover:shadow-2xl transition-all transform hover:scale-105 active:scale-95 disabled:opacity-50"
+                    >
+                      {loading ? 'CREATING...' : 'CREATE GAME'}
+                    </button>
+                    
+                    <div className="flex items-center gap-4">
+                      <div className="h-px bg-gray-300 flex-1"></div>
+                      <span className="text-gray-400 font-bold text-sm">OR</span>
+                      <div className="h-px bg-gray-300 flex-1"></div>
+                    </div>
+                    
+                    <div className="relative">
+                      <i className="fas fa-hashtag absolute left-4 top-1/2 -translate-y-1/2 text-gray-300"></i>
+                      <input 
+                        type="text" 
+                        placeholder="Game PIN" 
+                        className="w-full pl-12 pr-4 py-4 bg-gray-50 border-2 border-transparent focus:border-[#46178f] rounded-2xl outline-none text-xl font-black uppercase transition-all"
+                        value={joinCode}
+                        onChange={e => setJoinCode(e.target.value)}
+                        disabled={loading}
+                      />
+                    </div>
+                    
+                    <button 
+                      onClick={handleJoinRoom}
+                      disabled={loading}
+                      className="w-full bg-gray-800 text-white py-5 rounded-2xl font-black text-2xl hover:bg-gray-700 transition-all transform hover:scale-105 active:scale-95 disabled:opacity-50"
+                    >
+                      {loading ? 'JOINING...' : 'JOIN GAME'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          if (view === 'GAME_ROOM' && gameState) {
+            if (gameState.status === GameStatus.CREATING) {
+              return <QuizCreator onSave={startQuiz} onCancel={() => window.location.reload()} />;
+            }
+
+            if (gameState.status === GameStatus.WAITING) {
+              return (
+                <div className="min-h-screen flex flex-col items-center justify-center p-8 bg-gradient-to-br from-[#46178f] to-[#250850] relative overflow-hidden">
+                  <div className="absolute top-12 left-1/2 -translate-x-1/2 flex flex-col items-center gap-8 z-10">
+                    <div className="bg-white text-[#46178f] px-10 py-6 rounded-3xl shadow-2xl transform -rotate-1">
+                      <p className="text-xs font-black uppercase text-gray-400 mb-1">Room Link</p>
+                      <h2 className="text-4xl font-black tracking-tighter">QUIZNEXUS.IO</h2>
+                    </div>
+                    <div className="bg-white text-[#46178f] px-12 py-8 rounded-3xl shadow-2xl transform rotate-1 text-center">
+                      <p className="text-xs font-black uppercase text-gray-400 mb-1">Game PIN</p>
+                      <h2 className="text-7xl font-black tracking-widest">{gameState.roomCode}</h2>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 flex flex-col items-center justify-center w-full z-10">
+                    <h1 className="text-8xl font-black text-white drop-shadow-2xl mb-12 italic tracking-tighter animate-bounce">
+                      {gameState.players.length} PLAYERS
+                    </h1>
+                    
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-6 w-full max-w-7xl">
+                      {gameState.players.map((p, idx) => (
+                        <div key={p.id} className="bg-white/10 backdrop-blur-xl border-2 border-white/20 p-8 rounded-[2rem] text-center transform hover:scale-110 transition-all">
+                          <div className="text-5xl mb-3">
+                            <i className={`fas ${idx % 2 === 0 ? 'fa-user-ninja' : 'fa-user-astronaut'} text-indigo-200`}></i>
+                          </div>
+                          <span className="text-2xl font-black truncate block">{p.name}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="h-40 flex items-center z-10">
+                    {gameState.hostId === myPlayerId ? (
+                      <button 
+                        onClick={nextQuestion}
+                        className="px-24 py-8 bg-green-500 text-white rounded-3xl font-black text-5xl hover:bg-green-600 shadow-2xl transform active:scale-95 transition-all hover:scale-105"
+                      >
+                        START
+                      </button>
+                    ) : (
+                      <div className="text-3xl font-black text-white/50 animate-pulse italic">
+                        Waiting for host to begin...
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            if (gameState.status === GameStatus.PLAYING || gameState.status === GameStatus.SHOWING_ANSWER) {
+              const currentQ = gameState.questions[gameState.currentQuestionIndex];
+              const me = gameState.players.find(p => p.id === myPlayerId);
+              const isHost = gameState.hostId === myPlayerId;
+
+              return (
+                <div className="min-h-screen flex flex-col overflow-hidden bg-gray-100">
+                  <div className="bg-white p-6 flex justify-between items-center px-12 shadow-md border-b-4 border-gray-200">
+                     <div className="flex items-center gap-8">
+                        <div className="w-24 h-24 rounded-full border-[8px] border-[#46178f]/20 flex items-center justify-center bg-white shadow-xl">
+                           <span className="text-4xl font-black text-[#46178f]">{gameState.timer}</span>
+                        </div>
+                        <h2 className="text-4xl font-black leading-tight text-gray-900 max-w-3xl line-clamp-2">{currentQ?.text}</h2>
+                     </div>
+                     <div className="bg-[#46178f] px-10 py-5 rounded-2xl text-white shadow-xl text-center">
+                        <p className="text-xs font-black uppercase opacity-60 mb-1">Score</p>
+                        <div className="text-3xl font-black">{me?.score.toLocaleString()}</div>
+                     </div>
+                  </div>
+
+                  <div className="flex-1 flex flex-col items-center justify-center p-8">
+                    {gameState.status === GameStatus.SHOWING_ANSWER ? (
+                      <div className="text-center">
+                        {me?.lastAnswerCorrect ? (
+                          <div className="bg-green-500 p-20 rounded-[4rem] shadow-2xl border-[12px] border-white/20 text-white transform scale-110">
+                            <i className="fas fa-check-circle text-[10rem] mb-6 animate-bounce"></i>
+                            <h2 className="text-7xl font-black mb-2 uppercase">Correct!</h2>
+                            <p className="text-3xl font-bold opacity-80 tracking-widest">Great job!</p>
+                          </div>
+                        ) : (
+                          <div className="bg-[#eb1041] p-20 rounded-[4rem] shadow-2xl border-[12px] border-white/20 text-white transform scale-110">
+                            <i className="fas fa-times-circle text-[10rem] mb-6"></i>
+                            <h2 className="text-7xl font-black mb-2 uppercase">Incorrect</h2>
+                            <p className="text-3xl font-bold opacity-80 tracking-widest">Strike! Next round...</p>
+                          </div>
+                        )}
+                      </div>
+                    ) : me?.hasAnswered ? (
+                      <div className="text-center animate-pulse">
+                        <i className="fas fa-check-double text-[12rem] text-[#46178f]/10 mb-8"></i>
+                        <h2 className="text-6xl font-black italic text-gray-300">ANSWER SUBMITTED!</h2>
+                        <p className="mt-4 text-2xl font-bold text-gray-400">Waiting for other players...</p>
+                      </div>
+                    ) : (
+                      <div className="w-full max-w-7xl grid grid-cols-1 md:grid-cols-2 gap-8 h-full max-h-[60vh]">
+                        {currentQ?.options.map((opt, i) => (
+                          <button
+                            key={i}
+                            onClick={() => submitAnswer(i)}
+                            className={`${ANSWER_COLORS[i]} rounded-3xl p-12 text-4xl font-black flex items-center gap-12 shadow-2xl transform transition-all hover:-translate-y-2 active:scale-95 text-left border-b-[15px] border-black/20 text-white group`}
+                          >
+                            <div className="w-24 h-24 bg-white/20 rounded-[2rem] flex items-center justify-center text-6xl shrink-0">
+                              <i className={`fas ${ANSWER_ICONS[i]}`}></i>
+                            </div>
+                            <span className="line-clamp-2">{opt}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {isHost && gameState.status === GameStatus.SHOWING_ANSWER && (
+                    <div className="p-12 flex justify-center bg-white border-t-4 border-gray-200">
+                      <button 
+                        onClick={nextQuestion}
+                        className="px-24 py-7 bg-[#46178f] text-white rounded-2xl font-black text-4xl hover:brightness-110 transition-all shadow-2xl transform hover:scale-105 active:scale-95"
+                      >
+                        {gameState.currentQuestionIndex === gameState.questions.length - 1 ? 'RESULTS' : 'NEXT'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (gameState.status === GameStatus.LEADERBOARD) {
+              const sortedPlayers = [...gameState.players].sort((a, b) => b.score - a.score);
+              return (
+                <div className="min-h-screen flex flex-col items-center justify-center p-8 bg-gradient-to-t from-[#250850] to-[#46178f]">
+                  <h1 className="text-9xl font-black italic tracking-tighter text-white drop-shadow-[0_10px_10px_rgba(0,0,0,0.5)] mb-16 animate-bounce">PODIUM</h1>
+                  
+                  <div className="w-full max-w-4xl space-y-6">
+                    {sortedPlayers.map((p, idx) => (
+                      <div 
+                        key={p.id} 
+                        className={`flex items-center gap-8 p-10 rounded-[3rem] shadow-2xl transform transition-all border-b-[12px] border-black/20 ${
+                          idx === 0 ? 'bg-yellow-400 scale-110 mb-12 border-white/50 rotate-1' : 
+                          idx === 1 ? 'bg-gray-300 -rotate-1' : 
+                          idx === 2 ? 'bg-[#cd7f32] rotate-1' : 'bg-white/10 backdrop-blur-xl border-white/10'
+                        }`}
+                      >
+                        <div className={`w-24 h-24 flex items-center justify-center rounded-3xl text-5xl font-black ${idx === 0 ? 'bg-white/40 text-gray-900' : 'bg-black/20 text-white'}`}>
+                          {idx + 1}
+                        </div>
+                        <div className="flex-1">
+                          <div className={`text-5xl font-black uppercase tracking-tighter ${idx < 3 ? 'text-gray-900' : 'text-white'}`}>{p.name}</div>
+                          {idx === 0 && <div className="text-sm font-bold text-gray-900/60 uppercase tracking-widest">Ultimate Champion</div>}
+                        </div>
+                        <div className={`text-6xl font-mono font-black ${idx < 3 ? 'text-gray-900' : 'text-yellow-300'}`}>
+                          {p.score.toLocaleString()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button 
+                    onClick={() => window.location.reload()}
+                    className="mt-20 px-20 py-8 border-4 border-white rounded-full font-black text-3xl hover:bg-white hover:text-[#46178f] transition-all shadow-2xl hover:scale-110 active:scale-95"
+                  >
+                    PLAY AGAIN
+                  </button>
+                </div>
+              );
+            }
+          }
+
+          return (
+            <div className="min-h-screen flex items-center justify-center bg-[#46178f]">
+               <div className="text-center text-white">
+                  <i className="fas fa-spinner animate-spin text-8xl opacity-20 mb-8"></i>
+                  <p className="text-2xl font-black uppercase tracking-widest opacity-30">Connecting...</p>
+               </div>
+            </div>
+          );
+        };
+
+        // ===== RENDER APP =====
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
